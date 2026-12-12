@@ -189,10 +189,42 @@ class TimbreRankerService:
                 sc -= Decimal("1000")
             return sc.quantize(_SCORE_QUANT)
 
+    @staticmethod
+    def _is_unverified_high_resonance(item: ShieldedCandidate) -> bool:
+        """True for suspect high-harmonic tails that lack verified heritage provenance."""
+        return item.disposition == "downweighted_outlier" and item.reason == "unverified_high_resonance_tail"
+
+    @classmethod
+    def _demote_unverified_tails(
+        cls, entries: list[tuple[Decimal, ShieldedCandidate]]
+    ) -> list[tuple[Decimal, ShieldedCandidate]]:
+        """Demote suspect high-harmonic entries below verified heritage entries in a group.
+
+        Entries arrive sorted by score. If the group contains at least one
+        heritage-preserved (reliably measured high-resonance) candidate, every
+        unverified high-resonance tail is moved to just below the last heritage
+        entry, preserving the relative score order of all other entries.
+        """
+        if not any(it.heritage_preserved for _, it in entries):
+            return entries
+        suspects = [p for p in entries if cls._is_unverified_high_resonance(p[1])]
+        if not suspects:
+            return entries
+        keep = [p for p in entries if not cls._is_unverified_high_resonance(p[1])]
+        last_heritage = max(i for i, p in enumerate(keep) if p[1].heritage_preserved)
+        return keep[: last_heritage + 1] + suspects + keep[last_heritage + 1 :]
+
     def score_and_rank(self, items: Iterable[ShieldedCandidate], weights: RankerWeights) -> tuple[RankedSilkCandidate, ...]:
-        """Score and deterministically rank candidates per (instrument_id, string_slot)."""
+        """Score and deterministically rank publishable candidates per (instrument_id, string_slot).
+
+        Quarantined records (cracks, sensor spikes, physical violations) never appear on
+        the published ranking; suspect unverified high-resonance tails cannot take the
+        rank position of a verified heritage high-resonance candidate in the same group.
+        """
         grouped: dict[tuple[str, int], list[tuple[Decimal, ShieldedCandidate]]] = {}
         for item in items:
+            if item.quarantined:
+                continue
             grouped.setdefault((item.vector.instrument_id, item.vector.string_slot), []).append((self.score_candidate(item, weights), item))
         ranked: list[RankedSilkCandidate] = []
         for gkey in sorted(grouped):
@@ -200,6 +232,7 @@ class TimbreRankerService:
                 grouped[gkey],
                 key=lambda p: (-p[0], p[1].vector.candidate_gauge_id, p[1].vector.bench_id, p[1].vector.lacquer_epoch_ms),
             )
+            entries = self._demote_unverified_tails(entries)
             for pos, (sc, it) in enumerate(entries, start=1):
                 v = it.vector
                 ranked.append(

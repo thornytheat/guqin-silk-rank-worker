@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from guqin_silk_rank.paulownia_in import (
@@ -103,6 +104,49 @@ class TestPaulowniaIngest(unittest.TestCase):
         ]
         with self.assertRaises(WorkshopPayloadError):
             svc.ingest(items)
+
+    def test_identical_retry_of_same_reading_takes_effect_only_once(self) -> None:
+        svc = PaulowniaIngestService()
+        reading = _sample_candidate(inst_id="qin_retry", epoch_ms=1500)
+        others = [
+            _sample_candidate(inst_id="qin_a", slot=2, gauge_id="qing_shang_2", epoch_ms=1501),
+            _sample_candidate(inst_id="qin_b", slot=3, gauge_id="jin_hui_3", epoch_ms=1502),
+        ]
+        single = svc.ingest([reading, *others])
+        retried = svc.ingest([reading, *others, reading, reading])
+        self.assertEqual(retried.stats.duplicate_retries, 2)
+        self.assertEqual(retried.stats.reading_conflicts, 0)
+        self.assertEqual(retried.stats.active_count, single.stats.active_count)
+        self.assertEqual(
+            [r.canonical_key for r in retried.active_records],
+            [r.canonical_key for r in single.active_records],
+        )
+        # Order of arrival must not change which readings stay active.
+        shuffled = svc.ingest([reading, others[1], reading, others[0], reading])
+        self.assertEqual(
+            [r.canonical_key for r in shuffled.active_records],
+            [r.canonical_key for r in single.active_records],
+        )
+
+    def test_contradictory_readings_are_held_without_blocking_the_batch(self) -> None:
+        svc = PaulowniaIngestService()
+        base = _sample_candidate(inst_id="qin_conflict", epoch_ms=1500)
+        contradicted = replace(base, silk_tension_n=41.5)
+        clean = _sample_candidate(inst_id="qin_clean", slot=2, gauge_id="qing_shang_2", epoch_ms=1501)
+        batch = svc.ingest([base, clean, contradicted])
+        self.assertEqual(batch.stats.reading_conflicts, 2)
+        self.assertEqual(batch.stats.duplicate_retries, 0)
+        active_ids = [r.candidate.instrument_id for r in batch.active_records]
+        self.assertEqual(active_ids, ["qin_clean"])
+        held = [r for r in batch.all_records if r.mask_reason == "reading_conflict"]
+        self.assertEqual(len(held), 2)
+        # Arrival order does not change the adjudication outcome.
+        batch_rev = svc.ingest([contradicted, clean, base])
+        self.assertEqual(batch_rev.stats.reading_conflicts, 2)
+        self.assertEqual(
+            [r.canonical_key for r in batch_rev.active_records],
+            [r.canonical_key for r in batch.active_records],
+        )
 
     def test_parse_candidate_record_rejects_malformed_types(self) -> None:
         valid_payload = {

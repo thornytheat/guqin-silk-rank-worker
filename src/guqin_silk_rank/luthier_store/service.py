@@ -27,10 +27,11 @@ CREATE TABLE IF NOT EXISTS craft_rules (
     bounds_version TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at_ms INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS batch_receipts (
-    batch_id TEXT PRIMARY KEY, craft_version TEXT NOT NULL, bench_id TEXT NOT NULL,
+    batch_id TEXT NOT NULL, craft_version TEXT NOT NULL, bench_id TEXT NOT NULL,
     payload_digest TEXT NOT NULL, status TEXT NOT NULL, record_count INTEGER NOT NULL,
     active_weight TEXT NOT NULL, fold_digest TEXT NOT NULL, checkpoint_revision INTEGER NOT NULL,
-    created_at_ms INTEGER NOT NULL, retracted_at_ms INTEGER
+    created_at_ms INTEGER NOT NULL, retracted_at_ms INTEGER,
+    PRIMARY KEY (batch_id, craft_version)
 );
 CREATE TABLE IF NOT EXISTS weight_checkpoints (
     craft_version TEXT NOT NULL, revision INTEGER NOT NULL, weights_json TEXT NOT NULL,
@@ -157,12 +158,20 @@ class LuthierLedgerStore:
         fold_digest: str,
         checkpoint_revision: int,
     ) -> BatchCommitResult:
-        """Idempotently record a batch execution receipt; reject conflicting digests."""
-        existing = self._conn.execute("SELECT * FROM batch_receipts WHERE batch_id = ?", (batch_id,)).fetchone()
+        """Idempotently record a batch execution receipt; reject conflicting digests.
+
+        Idempotency is scoped per ``(batch_id, craft_version)``: identical retries of the
+        same craft generation replay cleanly, a digest mismatch within the same generation
+        conflicts, and the same batch number under a different craft version is an
+        independent generation that commits on its own.
+        """
+        existing = self._conn.execute(
+            "SELECT * FROM batch_receipts WHERE batch_id = ? AND craft_version = ?", (batch_id, craft_version)
+        ).fetchone()
         if existing is not None:
             if existing["payload_digest"] != payload_digest:
                 raise IdempotencyConflictError(
-                    f"Batch '{batch_id}' digest conflict: '{existing['payload_digest']}' != '{payload_digest}'"
+                    f"Batch '{batch_id}' craft '{craft_version}' digest conflict: '{existing['payload_digest']}' != '{payload_digest}'"
                 )
             return BatchCommitResult(self._row_to_receipt(existing), replayed=True)
 
@@ -176,7 +185,9 @@ class LuthierLedgerStore:
                 "INSERT INTO shard_events (batch_id, bench_id, craft_version, action, reason, event_ts_ms) VALUES (?, ?, ?, 'COMMIT', 'batch_accepted', ?)",
                 (batch_id, bench_id, craft_version, ts),
             )
-        row = self._conn.execute("SELECT * FROM batch_receipts WHERE batch_id = ?", (batch_id,)).fetchone()
+        row = self._conn.execute(
+            "SELECT * FROM batch_receipts WHERE batch_id = ? AND craft_version = ?", (batch_id, craft_version)
+        ).fetchone()
         return BatchCommitResult(self._row_to_receipt(row), replayed=False)
 
     def retract_bench_shard(
@@ -191,7 +202,10 @@ class LuthierLedgerStore:
         batch_ids = tuple(r["batch_id"] for r in rows)
         with self._conn:
             for bid in batch_ids:
-                self._conn.execute("UPDATE batch_receipts SET status='RETRACTED', retracted_at_ms=? WHERE batch_id=?", (ts, bid))
+                self._conn.execute(
+                    "UPDATE batch_receipts SET status='RETRACTED', retracted_at_ms=? WHERE batch_id=? AND craft_version=?",
+                    (ts, bid, craft_version),
+                )
                 self._conn.execute(
                     "INSERT INTO shard_events (batch_id, bench_id, craft_version, action, reason, event_ts_ms) VALUES (?, ?, ?, 'RETRACT', ?, ?)",
                     (bid, bench_id, craft_version, reason, ts),

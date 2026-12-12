@@ -109,6 +109,8 @@ class PipelineRunReport:
     ranked: tuple[RankedSilkCandidate, ...]
     reconciliation: RankingDiffReport
     weights: RankerWeights
+    duplicate_retry_count: int = 0
+    reading_conflict_count: int = 0
 
 
 class GuqinSilkPipeline:
@@ -207,6 +209,8 @@ class GuqinSilkPipeline:
             ingested.stats.active_count, ingested.stats.total_received - ingested.stats.active_count,
             shielded.summary.quarantined_count, shielded.summary.heritage_preserved_count,
             curr_w.revision, final_w.revision, ranked_mb, diff, final_w,
+            duplicate_retry_count=ingested.stats.duplicate_retries,
+            reading_conflict_count=ingested.stats.reading_conflicts,
         )
 
     def run_five_state_audit(

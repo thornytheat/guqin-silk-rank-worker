@@ -38,6 +38,8 @@ def serialize_run_report(report: PipelineRunReport) -> dict[str, Any]:
         "masked_count": report.masked_count,
         "quarantined_count": report.quarantined_count,
         "heritage_preserved_count": report.heritage_preserved_count,
+        "duplicate_retry_count": report.duplicate_retry_count,
+        "reading_conflict_count": report.reading_conflict_count,
         "weights_before_revision": report.weights_before_revision,
         "weights_after_revision": report.weights_after_revision,
         "weights": report.weights.as_float_dict(),

@@ -148,7 +148,6 @@ class PaulowniaIngestService:
             craft_version = next(iter(versions), items[0].craft_version)
 
         pad_cnt = empty_cnt = early_cnt = exp_cnt = 0
-        bench_counts: dict[str, int] = {}
         annotated: list[MaskedCandidate] = []
         for item in items:
             key = canonical_candidate_key(item)
@@ -164,15 +163,55 @@ class PaulowniaIngestService:
                 exp_cnt += int(verdict == "window_expired")
                 annotated.append(MaskedCandidate(item, key, False, f"window_{verdict}" if verdict == "too_early" else verdict))
             else:
-                bench_counts[item.bench_id] = bench_counts.get(item.bench_id, 0) + 1
                 annotated.append(MaskedCandidate(item, key, True, "active"))
 
+        annotated, dup_cnt, conflict_cnt = self._adjudicate_repeated_readings(annotated)
         annotated.sort(key=lambda r: (r.canonical_key, 0 if r.active else 1, r.mask_reason))
         active = tuple(r for r in annotated if r.active)
+        bench_counts: dict[str, int] = {}
+        for rec in active:
+            bench_counts[rec.candidate.bench_id] = bench_counts.get(rec.candidate.bench_id, 0) + 1
         stats = IngestAuditStats(
-            len(annotated), len(active), pad_cnt, empty_cnt, early_cnt, exp_cnt, dict(sorted(bench_counts.items()))
+            len(annotated), len(active), pad_cnt, empty_cnt, early_cnt, exp_cnt, dict(sorted(bench_counts.items())),
+            duplicate_retries=dup_cnt, reading_conflicts=conflict_cnt,
         )
         return IngestedBatch(craft_version, window, tuple(annotated), active, stats)
+
+    @staticmethod
+    def _adjudicate_repeated_readings(
+        annotated: list[MaskedCandidate],
+    ) -> tuple[list[MaskedCandidate], int, int]:
+        """Deduplicate retried readings and hold contradictory ones out of the active set.
+
+        Active-eligible records sharing a canonical key are compared by full measurement
+        content. Identical retries collapse to a single effective reading; contradictory
+        duplicates are all held as ``reading_conflict`` so the rest of the batch can still
+        be ranked and published without waiting for re-measurement.
+        """
+        by_key: dict[tuple[str, int, str, str, int], list[int]] = {}
+        for idx, rec in enumerate(annotated):
+            if rec.active:
+                by_key.setdefault(rec.canonical_key, []).append(idx)
+        if not any(len(idxs) > 1 for idxs in by_key.values()):
+            return annotated, 0, 0
+
+        result = list(annotated)
+        dup_cnt = conflict_cnt = 0
+        for idxs in by_key.values():
+            if len(idxs) < 2:
+                continue
+            first = annotated[idxs[0]].candidate
+            if all(annotated[j].candidate == first for j in idxs[1:]):
+                for j in idxs[1:]:
+                    rec = annotated[j]
+                    result[j] = MaskedCandidate(rec.candidate, rec.canonical_key, False, "duplicate_retry")
+                    dup_cnt += 1
+            else:
+                for j in idxs:
+                    rec = annotated[j]
+                    result[j] = MaskedCandidate(rec.candidate, rec.canonical_key, False, "reading_conflict")
+                    conflict_cnt += 1
+        return result, dup_cnt, conflict_cnt
 
     def slice_micro_batches(self, records: Sequence[MaskedCandidate], batch_size: int) -> list[tuple[MaskedCandidate, ...]]:
         """Partition canonical active records into fixed-size micro-batches."""

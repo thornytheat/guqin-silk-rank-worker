@@ -162,6 +162,51 @@ class TestApiAndCli(unittest.TestCase):
         st_conflict, _ = _http_json(f"{self._base}/guqin/strings/rank", "POST", p2)
         self.assertEqual(st_conflict, 409)
 
+    def test_same_batch_number_publishes_under_two_craft_generations(self) -> None:
+        tang = self._sample_rank_request("shared_no")
+        st_t, r_t = _http_json(f"{self._base}/guqin/strings/rank", "POST", tang)
+        self.assertEqual(st_t, 200)
+        self.assertFalse(r_t["replayed"])
+
+        song = self._sample_rank_request("shared_no")
+        for cand in song["candidates"]:
+            cand["craft_version"] = "song_v2026_05"
+        song["craft_version"] = "song_v2026_05"
+        st_s, r_s = _http_json(f"{self._base}/guqin/strings/rank", "POST", song)
+        self.assertEqual(st_s, 200)
+        self.assertFalse(r_s["replayed"])
+        self.assertEqual(len(r_s["ranked"]), 2)
+
+        # Identical retry of either generation replays against its own receipt.
+        st_s2, r_s2 = _http_json(f"{self._base}/guqin/strings/rank", "POST", song)
+        self.assertEqual(st_s2, 200)
+        self.assertTrue(r_s2["replayed"])
+        st_t2, r_t2 = _http_json(f"{self._base}/guqin/strings/rank", "POST", tang)
+        self.assertEqual(st_t2, 200)
+        self.assertTrue(r_t2["replayed"])
+
+    def test_contradictory_reading_is_held_while_clean_positions_publish(self) -> None:
+        payload = self._sample_rank_request("conflict_reading_b")
+        contradicted = dict(payload["candidates"][0])
+        contradicted["silk_tension_n"] = 44.4
+        payload["candidates"].append(contradicted)
+        st, body = _http_json(f"{self._base}/guqin/strings/rank", "POST", payload)
+        self.assertEqual(st, 200)
+        self.assertEqual(body["reading_conflict_count"], 2)
+        # The contradictory (instrument, slot) reading is held; the clean second gauge still ranks.
+        self.assertEqual(len(body["ranked"]), 1)
+        self.assertEqual(body["ranked"][0]["candidate_gauge_id"], "zhong_he_1")
+        self.assertFalse(any(r["quarantined"] for r in body["ranked"]))
+
+    def test_identical_retry_inside_one_batch_does_not_block_publication(self) -> None:
+        payload = self._sample_rank_request("dup_reading_b")
+        payload["candidates"].append(dict(payload["candidates"][0]))
+        st, body = _http_json(f"{self._base}/guqin/strings/rank", "POST", payload)
+        self.assertEqual(st, 200)
+        self.assertEqual(body["duplicate_retry_count"], 1)
+        self.assertEqual(len(body["ranked"]), 2)
+        self.assertTrue(body["reconciliation"]["passed"])
+
     def test_cli_demo_and_fault_replay_pass(self) -> None:
         demo = run_demo_command()
         self.assertTrue(demo["five_state_parity"]["all_passed"])

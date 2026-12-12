@@ -34,7 +34,13 @@
 - 满足 `start_ms <= lacquer_epoch_ms < end_ms` 的记录进入活性集合。
 - 小于 `start_ms` 标记为 `window_too_early`；大于等于 `end_ms` 标记为 `window_expired`。
 
-### 1.3 配置文件规范
+### 1.3 重复与矛盾读数裁定
+
+- 规范键 `(instrument_id, string_slot, candidate_gauge_id, bench_id, lacquer_epoch_ms)` 相同的完全重复读数按 `duplicate_retry` 掩码去重，同一读数重试只生效一次。
+- 规范键相同但测量内容互相矛盾的读数全部按 `reading_conflict` 暂扣待复测，不参与缩放、归约与排名；批次内其余可靠弦位照常出榜，裁定计数经响应字段 `duplicate_retry_count` 与 `reading_conflict_count` 返回。
+- 去重与暂扣判定与到达顺序无关，乱序分批与整批的分值与榜单保持一致。
+
+### 1.4 配置文件规范
 
 - `config/string_gauges.json`：定义基准工艺代次与 1..7 弦位标准湖州生丝规格（股数、捻度、标称张力、弦径与上胶比例）。
 - `config/cavity_bounds.json`：定义桐木面板厚度、弧度、腔体容积、张力、湿度、泛音品质因数标准上限与老杉珍稀上限，以及拾音器加速度尖峰阈值与降权系数。
@@ -54,7 +60,7 @@
 
 错误码语义：
 - `400 Bad Request`：JSON 解析失败、缺少必填字段、字段类型错误、混合工艺代次或无效窗口参数。
-- `409 Conflict`：同一 `batch_id` 携带不同内容摘要重放、乐观锁修订号冲突或工艺代次不匹配。
+- `409 Conflict`：同一 `(batch_id, craft_version)` 携带不同内容摘要重放、乐观锁修订号冲突或工艺代次不匹配。换版复用同一批号属于独立代次，不视为冲突，两代批次各自出榜。
 
 ## 3. CLI 命令规范
 

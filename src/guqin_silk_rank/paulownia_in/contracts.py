@@ -96,6 +96,8 @@ class IngestAuditStats:
     window_too_early: int
     window_expired: int
     bench_counts: dict[str, int]
+    duplicate_retries: int = 0
+    reading_conflicts: int = 0
 
 
 @dataclass(frozen=True)

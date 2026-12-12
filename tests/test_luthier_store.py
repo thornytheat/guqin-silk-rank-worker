@@ -63,6 +63,57 @@ class TestLuthierStore(unittest.TestCase):
                     checkpoint_revision=1,
                 )
 
+    def test_same_batch_number_under_new_craft_version_commits_as_own_generation(self) -> None:
+        with LuthierLedgerStore(":memory:") as store:
+            tang = store.commit_batch_receipt(
+                batch_id="batch_200",
+                craft_version="tang_v2026_04",
+                bench_id="suzhou_east",
+                payload_digest="sha256_tang",
+                record_count=12,
+                active_weight=Decimal("10.5"),
+                fold_digest="fold_tang",
+                checkpoint_revision=1,
+            )
+            self.assertFalse(tang.replayed)
+
+            song = store.commit_batch_receipt(
+                batch_id="batch_200",
+                craft_version="song_v2026_05",
+                bench_id="suzhou_east",
+                payload_digest="sha256_song",
+                record_count=9,
+                active_weight=Decimal("8.25"),
+                fold_digest="fold_song",
+                checkpoint_revision=1,
+            )
+            self.assertFalse(song.replayed)
+            self.assertEqual(song.receipt.fold_digest, "fold_song")
+
+            # Each generation replays independently against its own digest.
+            tang_replay = store.commit_batch_receipt(
+                "batch_200", "tang_v2026_04", "suzhou_east", "sha256_tang", 12, Decimal("10.5"), "fold_tang", 1
+            )
+            self.assertTrue(tang_replay.replayed)
+            song_replay = store.commit_batch_receipt(
+                "batch_200", "song_v2026_05", "suzhou_east", "sha256_song", 9, Decimal("8.25"), "fold_song", 1
+            )
+            self.assertTrue(song_replay.replayed)
+
+            # Digest conflicts are still enforced within each generation.
+            with self.assertRaises(IdempotencyConflictError):
+                store.commit_batch_receipt(
+                    "batch_200", "song_v2026_05", "suzhou_east", "sha256_tampered", 9, Decimal("8.25"), "fold_song", 1
+                )
+
+            # Retracting one generation must not touch the sibling generation.
+            res = store.retract_bench_shard("suzhou_east", "tang_v2026_04", "craft_retire")
+            self.assertEqual(res.retracted_batch_ids, ("batch_200",))
+            snap = store.snapshot()
+            status_by_craft = {r.craft_version: r.status for r in snap.recent_receipts}
+            self.assertEqual(status_by_craft["tang_v2026_04"], "RETRACTED")
+            self.assertEqual(status_by_craft["song_v2026_05"], "COMMITTED")
+
     def test_optimistic_lock_prevents_stale_checkpoint_overwrite(self) -> None:
         with LuthierLedgerStore(":memory:") as store:
             w0 = RankerWeights.initial("tang_v2026_04")
